@@ -1,6 +1,6 @@
 """Persistent job status, boundary pause, targeted retry and readable diagnostics."""
 
-from .i18n import text as tr_text, format_text as _f
+from .i18n import text as tr_text, format_text as _f, render
 from .i18n_widgets import call as _ui, create as _new
 
 from pathlib import Path
@@ -200,7 +200,7 @@ class JobsPage(QWidget):
             root = QTreeWidgetItem(
                 [
                     group["title"],
-                    str(_f("{p0} / {p1} fertig", p0=finished, p1=len(chapters))),
+                    render(_f("{p0} / {p1} fertig", p0=finished, p1=len(chapters))),
                 ]
             )
             root.setData(0, Qt.ItemDataRole.UserRole, [e["id"] for _, e in chapters])
@@ -211,7 +211,7 @@ class JobsPage(QWidget):
                 child = QTreeWidgetItem(
                     [
                         str(options["position"]) + " · " + options["entry"]["title"],
-                        str(tr_text(entry["status"])),
+                        render(tr_text(entry["status"])),
                     ]
                 )
                 child.setData(0, Qt.ItemDataRole.UserRole, [entry["id"]])

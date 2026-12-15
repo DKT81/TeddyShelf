@@ -37,13 +37,20 @@ def main():
     environment["TEDDYSHELF_DATA"] = str(run_directory / "data")
     environment["TEDDYSHELF_WEB_TEST_TOOLS"] = str(run_directory / "data" / "web-tools")
     environment["QT_QPA_PLATFORM"] = "offscreen"
-    completed = subprocess.run(
-        [str(executable), "--self-test", str(run_directory)],
-        cwd=run_directory,
-        env=environment,
-        check=False,
-        timeout=300,
-    )
+    try:
+        completed = subprocess.run(
+            [str(executable), "--self-test", str(run_directory)],
+            cwd=run_directory,
+            env=environment,
+            check=False,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        # Preserve evidence before TemporaryDirectory removes the failed run.
+        completed = subprocess.CompletedProcess([str(executable)], -1)
+    for path in run_directory.glob("selftest-*.txt"):
+        shutil.copy2(path, output / path.name)
+        print(path.read_text("utf-8", errors="replace")[-16000:])
     for path in run_directory.glob("GUI-*.png"):
         shutil.copy2(path, output / path.name)
     report = run_directory / "selftest.json"

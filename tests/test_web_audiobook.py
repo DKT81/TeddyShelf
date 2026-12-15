@@ -167,7 +167,16 @@ def test_grouped_gui_handoff_reorder_and_subset(app, chapters, tmp_path, monkeyp
     for payload in payloads:
         identifier = store.add_job(web.JOB_KIND, payload)
         store.update_job(identifier, "Lokal gespeichert", 1)
+    # Mixed legacy batches must ignore video during audio handoff, rather than
+    # opening a modal "missing chapter" dialog in the packaged acceptance test.
+    video = json.loads(json.dumps(payloads[0]))
+    video["web"]["mode"] = "video"
+    video["web"]["entry"]["index"] = 2
+    video["web"]["position"] = 3
+    identifier = store.add_job(web.JOB_KIND, video)
+    store.update_job(identifier, "Lokal gespeichert", 1)
     page.reload_batches(snapshot["id"])
+    page.mode.setCurrentIndex(0)
     monkeypatch.setattr(page, "task", lambda work, done: done(work(lambda _: None)))
     page.table.setCurrentCell(1, 1)
     page.move_chapter(-1)

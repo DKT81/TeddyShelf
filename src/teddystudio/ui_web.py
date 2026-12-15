@@ -651,6 +651,14 @@ class WebPage(QWidget):
 
     def handoff(self, to_collection=False):
         entries = self.selected_entries()
+        # A preview can contain separate audio and video jobs (including older
+        # saved batches). Video is not a missing audio chapter.
+        video_indices = {
+            json.loads(job["payload"])["web"]["entry"]["index"]
+            for job in self.batch_jobs()
+            if json.loads(job["payload"])["web"]["mode"] == "video"
+        }
+        entries = [entry for entry in entries if entry["index"] not in video_indices]
         selected = {entry["index"] for entry in entries}
         options = [
             json.loads(job["payload"])["web"]

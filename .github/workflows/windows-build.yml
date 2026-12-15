@@ -88,6 +88,7 @@ jobs:
           path: |
             artifacts/windows-build/test-results.xml
             artifacts/windows-build/standalone-check/selftest.json
+            artifacts/windows-build/standalone-check/selftest-*.txt
             artifacts/windows-build/standalone-check/GUI-*.png
           if-no-files-found: ignore
 

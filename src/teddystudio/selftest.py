@@ -11,12 +11,16 @@ import traceback
 def run(directory):
     root = Path(directory).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    import faulthandler
+
+    diagnostic = (root / "selftest-stack.txt").open("w", encoding="utf-8")
+    faulthandler.dump_traceback_later(30, repeat=True, file=diagnostic)
     os.environ["TEDDYSTUDIO_DATA"] = str(root / "data")
     os.environ["TEDDYSHELF_DATA"] = str(root / "data")
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     report = {"passed": False, "frozen": bool(getattr(sys, "frozen", False))}
     try:
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QMessageBox
         from . import media, taf
         from .domain import Book, Track
         from .storage import Store, Settings
@@ -26,6 +30,16 @@ def run(directory):
         from .covers import prepare
 
         app = QApplication.instance() or QApplication([])
+
+        # Automated acceptance must fail with a useful report, never wait for
+        # somebody to dismiss a modal informational/error dialog.
+        def unexpected_dialog(*args, **kwargs):
+            raise RuntimeError(
+                "Unexpected self-test dialog: " + " | ".join(str(v) for v in args[1:3])
+            )
+
+        for method in ("information", "warning", "critical", "question"):
+            setattr(QMessageBox, method, unexpected_dialog)
         # Package acceptance is deliberately offline; server reads have separate tests.
         LibraryPage.sync_remote = lambda self: None
         source = root / "sources"
@@ -237,4 +251,6 @@ def run(directory):
     (root / "selftest.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    faulthandler.cancel_dump_traceback_later()
+    diagnostic.close()
     return 0 if report["passed"] else 1
