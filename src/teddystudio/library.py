@@ -1,7 +1,6 @@
 """Recursive collection recognition and explicit, backed-up audio tag writes."""
 
 from __future__ import annotations
-
 from pathlib import Path
 import hashlib
 import json
@@ -14,7 +13,6 @@ import unicodedata
 from urllib.parse import unquote, urlparse
 import mutagen
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError
-
 from .domain import AUDIO_EXTENSIONS, Book, Track, natural_key
 from .media import probe
 
@@ -98,6 +96,55 @@ def web_book(path, metadata, info):
     )
 
 
+def web_audiobook(chapters):
+    """Rebuild one book from verified chapter receipts, including partial downloads."""
+    first = chapters[0]
+    group = first[1]["audiobook"]
+    batch = first[1]["batch"]
+    ordered = sorted(chapters, key=lambda item: int(item[1]["position"]))
+    folder = Path(first[0]).resolve().parent
+    if any(
+        Path(path).resolve().parent != folder
+        or meta.get("audiobook") != group
+        or meta.get("batch") != batch
+        for path, meta, info in ordered
+    ):
+        raise ValueError("Widersprüchliche Hörspiel-Kapitelmetadaten")
+    positions = [int(meta["position"]) for _, meta, _ in ordered]
+    if len(set(positions)) != len(positions):
+        raise ValueError("Doppelte Kapitelposition im Hörspiel")
+    tracks = [
+        Track(
+            str(Path(path).resolve()),
+            meta["title"],
+            str(meta["position"]),
+            info["duration"],
+            info.get("tags", {}),
+        )
+        for path, meta, info in ordered
+    ]
+    complete = positions == list(range(1, int(group["count"]) + 1))
+    if not complete:
+        for track in tracks:
+            track.error = "Hörspiel unvollständig; fehlende Kapitel herunterladen"
+    cover = folder / "cover.jpg"
+    return Book(
+        hashlib.sha256(("web-book:" + str(folder).casefold()).encode()).hexdigest()[
+            :24
+        ],
+        str(folder),
+        group["title"],
+        series=group.get("series", ""),
+        episode=group.get("episode"),
+        album=group["title"],
+        tracks=tracks,
+        cover=str(cover) if cover.is_file() else "",
+        origin="Web-Download",
+        confirmed_order=[track.path for track in tracks] if complete else [],
+        status="Neu" if complete else "Prüfen",
+    )
+
+
 def organized_duplicate(metadata, source):
     try:
         target = Path(metadata["organized_copy"])
@@ -140,7 +187,6 @@ def resolve_legacy_order(book):
 
 def playlist_order(playlist, paths):
     """Match the complete local file set, ignoring only Windows-safe name differences.
-
     Never infer an order from partial matches or silently omit additional audio files.
     """
 
@@ -274,12 +320,18 @@ def scan(root, settings, cache, on_progress=lambda message: None, excluded=()):
     for folder, paths in sorted(folders.items(), key=lambda row: natural_key(row[0])):
         on_progress(str(folder))
         ordinary = []
+        web_groups = {}
         for path in sorted(paths, key=natural_key):
             cached = inspected[str(path)]
             if cached.get("organized_duplicate"):
                 continue
             if "web" in cached:
-                result.append(web_book(path, cached["web"], cached["info"]))
+                if cached["web"].get("audiobook"):
+                    web_groups.setdefault(cached["web"]["batch"], []).append(
+                        (path, cached["web"], cached["info"])
+                    )
+                else:
+                    result.append(web_book(path, cached["web"], cached["info"]))
             elif Path(str(path) + ".teddyshelf-web.json").is_file():
                 # Keep an invalid/unreadable download visible as its own item.
                 title = cached.get("info", {}).get("tags", {}).get("title", path.stem)
@@ -293,6 +345,8 @@ def scan(root, settings, cache, on_progress=lambda message: None, excluded=()):
                 result.append(book)
             else:
                 ordinary.append(path)
+        for chapters in web_groups.values():
+            result.append(web_audiobook(chapters))
         if paths and not ordinary:
             continue
         paths = ordinary

@@ -16,7 +16,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QMessageBox,
     QCheckBox,
+    QTreeWidget,
+    QTreeWidgetItem,
 )
+from PySide6.QtCore import Qt
 from .storage import atomic_json, Settings
 from .ui_common import button, heading, row
 
@@ -66,6 +69,15 @@ class JobsPage(QWidget):
             )
         )
         self.table = QTableWidget(0, 5)
+        self.web_groups = QTreeWidget()
+        self.web_groups.setMaximumHeight(180)
+        _ui(
+            self.web_groups,
+            "setHeaderLabels",
+            [tr_text("Hörspiel / Kapitel"), tr_text("Status")],
+        )
+        self.web_groups.itemSelectionChanged.connect(self.select_web_group)
+        layout.addWidget(self.web_groups)
         layout.addWidget(
             row(
                 button(
@@ -156,6 +168,59 @@ class JobsPage(QWidget):
         index = self.table.currentRow()
         return self.rows[index] if 0 <= index < len(self.rows) else None
 
+    def select_web_group(self):
+        selected = self.web_groups.selectedItems()
+        if not selected:
+            return
+        identifiers = selected[0].data(0, Qt.ItemDataRole.UserRole) or []
+        self.table.clearSelection()
+        for index, entry in enumerate(self.rows):
+            if entry["id"] in identifiers:
+                for column in range(self.table.columnCount()):
+                    self.table.item(index, column).setSelected(True)
+
+    def refresh_web_groups(self):
+        expanded = {
+            self.web_groups.topLevelItem(i).data(1, Qt.ItemDataRole.UserRole)
+            for i in range(self.web_groups.topLevelItemCount())
+            if self.web_groups.topLevelItem(i).isExpanded()
+        }
+        self.web_groups.blockSignals(True)
+        self.web_groups.clear()
+        groups = {}
+        for entry in self.rows:
+            options = json.loads(entry["payload"]).get("web", {})
+            group = options.get("audiobook")
+            if group:
+                groups.setdefault(options["batch"], (group, []))[1].append(
+                    (options, entry)
+                )
+        for batch, (group, chapters) in groups.items():
+            finished = sum(e["status"] == "Lokal gespeichert" for _, e in chapters)
+            root = QTreeWidgetItem(
+                [
+                    group["title"],
+                    str(_f("{p0} / {p1} fertig", p0=finished, p1=len(chapters))),
+                ]
+            )
+            root.setData(0, Qt.ItemDataRole.UserRole, [e["id"] for _, e in chapters])
+            root.setData(1, Qt.ItemDataRole.UserRole, batch)
+            for options, entry in sorted(
+                chapters, key=lambda pair: pair[0]["position"]
+            ):
+                child = QTreeWidgetItem(
+                    [
+                        str(options["position"]) + " · " + options["entry"]["title"],
+                        str(tr_text(entry["status"])),
+                    ]
+                )
+                child.setData(0, Qt.ItemDataRole.UserRole, [entry["id"]])
+                root.addChild(child)
+            self.web_groups.addTopLevelItem(root)
+            root.setExpanded(batch in expanded)
+        self.web_groups.setVisible(bool(groups))
+        self.web_groups.blockSignals(False)
+
     def refresh(self):
         previous = (
             self.selected()["id"] if hasattr(self, "rows") and self.selected() else ""
@@ -211,6 +276,7 @@ class JobsPage(QWidget):
             if entry["id"] == previous:
                 self.table.setCurrentCell(index, 0)
         self.table.blockSignals(False)
+        self.refresh_web_groups()
         self.table.clearSelection()
         for index, entry in enumerate(self.rows):
             if entry["id"] in selected_ids:
@@ -269,8 +335,13 @@ class JobsPage(QWidget):
             return
         payload = json.loads(entry["payload"])
         text = [
-            _f("Profil: {p0}", p0=payload["profile"]["name"]),
-            _f("Ziel: {p0}", p0=payload["settings"]["url"]),
+            _f("Profil: {p0}", p0=payload.get("profile", {}).get("name", "")),
+            _f(
+                "Ziel: {p0}",
+                p0=payload.get("m4b")
+                or payload.get("web", {}).get("destination")
+                or payload["settings"]["url"],
+            ),
             "",
         ]
         from datetime import datetime

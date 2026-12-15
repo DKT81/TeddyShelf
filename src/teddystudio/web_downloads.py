@@ -13,7 +13,6 @@ import threading
 import time
 import uuid
 import shutil
-
 from . import media
 from .domain import Book, Track, ascii_name
 from .processes import ProcessGuard
@@ -216,18 +215,34 @@ def output_path(options):
     token = hashlib.sha256(web_url(entry["url"]).encode()).hexdigest()[:10]
     extension = ".mp3" if options["mode"] == "audio" else ".mp4"
     stem = f"{int(entry['index']):04}-{title}-{token}"
+    if options.get("layout") == "audiobook":
+        group = options["audiobook"]
+        folder = ascii_name(group["title"][:65]) + "-" + options["batch"][:8]
+        return root / folder / (f"{int(options["position"]):03}-" + title + extension)
     if options.get("layout") == "per-title":
         return root / stem / (stem + extension)
     # Existing 0.7.0 jobs retain their old path for resume and receipt checks.
     return root / (stem + extension)
 
 
-def make_payloads(snapshot, entries, destination, mode, tools, settings):
+def make_payloads(
+    snapshot, entries, destination, mode, tools, settings, audiobook=None
+):
     if mode not in {"audio", "video"}:
         raise ValueError("Unbekannter Web-Downloadmodus")
     batch = snapshot["id"]
     result = []
-    for entry in sorted(entries, key=lambda item: item["index"]):
+    ordered = (
+        list(entries) if audiobook else sorted(entries, key=lambda item: item["index"])
+    )
+    if audiobook:
+        if mode != "audio" or not audiobook.get("title", "").strip():
+            raise ValueError(
+                "Ein Hörspiel benötigt einen Titel und Audio als Downloadformat"
+            )
+        audiobook = {**audiobook, "count": len(ordered)}
+        ascii_name(audiobook["title"][:65])
+    for position, entry in enumerate(ordered, 1):
         if entry.get("error"):
             continue
         web_url(entry["url"])
@@ -246,7 +261,9 @@ def make_payloads(snapshot, entries, destination, mode, tools, settings):
                     "entry": entry,
                     "destination": str(Path(destination).resolve()),
                     "mode": mode,
-                    "layout": "per-title",
+                    "layout": "audiobook" if audiobook else "per-title",
+                    "audiobook": audiobook,
+                    "position": position,
                     "tools": tools,
                 },
             }
@@ -462,6 +479,8 @@ def execute_web(payload, work, log):
             "playlist": options.get("playlist", ""),
             "batch": options["batch"],
             "artist": options["entry"].get("artist", ""),
+            "audiobook": options.get("audiobook"),
+            "position": options.get("position", options["entry"]["index"]),
         }
         # Reserve the destination rather than silently replacing an unrelated file.
         # A receipt is written first; interrupted publication remains recoverable.
@@ -502,19 +521,23 @@ def write_audio_tags(path, options):
         audio.add_tags()
     audio["title"] = [options["entry"]["title"]]
     # One download is one audiobook; a web playlist is not its album/series.
-    audio["album"] = [options["entry"]["title"]]
-    audio["tracknumber"] = [str(options["entry"]["index"])]
+    audio["album"] = [
+        (options.get("audiobook") or {}).get("title") or options["entry"]["title"]
+    ]
+    audio["tracknumber"] = [str(options.get("position", options["entry"]["index"]))]
     if options["entry"].get("artist"):
         audio["artist"] = [options["entry"]["artist"]]
     audio.save()
 
 
-def organize_download(options):
+def organize_download(options, structured=None):
     """Copy a legacy flat download into its own folder without deleting sources."""
     original = saved_result(options)
     if original is None:
         raise ValueError("Download fehlt; Auftrag erneut ausführen")
-    structured = {**options, "layout": "per-title"}
+    if structured is None and options.get("layout") == "audiobook":
+        return original
+    structured = structured or {**options, "layout": "per-title"}
     target = output_path(structured)
     source = Path(original["path"])
     if source.resolve() == target.resolve():
@@ -528,7 +551,7 @@ def organize_download(options):
             if sha256(temporary) != original["sha256"]:
                 raise ValueError("Kopie stimmt nicht mit dem Web-Download überein")
             if options["mode"] == "audio":
-                write_audio_tags(temporary, options)
+                write_audio_tags(temporary, structured)
             metadata = {
                 key: value
                 for key, value in original.items()
@@ -536,6 +559,10 @@ def organize_download(options):
             }
             metadata.update(
                 {
+                    "title": structured["entry"]["title"],
+                    "audiobook": structured.get("audiobook"),
+                    "batch": structured["batch"],
+                    "position": structured.get("position", options["entry"]["index"]),
                     "organized_from": str(source),
                     "organized_from_hash": original["sha256"],
                     "sha256": sha256(temporary),

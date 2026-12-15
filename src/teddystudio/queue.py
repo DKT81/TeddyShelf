@@ -443,6 +443,8 @@ class Worker:
         import math
 
         payload = json.loads(row["payload"])
+        if row["kind"] == "Web-Hörbuch erstellen":
+            return {str(Path(payload["m4b"]).resolve()).casefold()}
         if "web" in payload:
             from .web_downloads import output_path
 

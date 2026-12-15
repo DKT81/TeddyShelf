@@ -12,6 +12,10 @@ on:
       - 'scripts/prepare_windows_tools.py'
       - 'scripts/verify_windows_exe.py'
       - 'requirements-build-windows.txt'
+      - 'src/**'
+      - 'tests/**'
+      - 'assets/**'
+      - 'pyproject.toml'
   pull_request:
     paths:
       - '.github/workflows/windows-build.yml'

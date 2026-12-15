@@ -3,7 +3,6 @@
 from pathlib import Path
 import json
 import threading
-
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QWidget,
@@ -18,8 +17,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QSizePolicy,
     QMessageBox,
+    QFileDialog,
 )
-
 from .i18n import text as tr_text, format_text as _f
 from .i18n_widgets import call as _ui, create as _new
 from .ui_common import background, button, row, heading, path_control, clock
@@ -80,6 +79,35 @@ class WebPage(QWidget):
             ),
         )
         form.addRow(_new(QLabel, tr_text("Download als")), self.mode)
+        self.grouping = _new(QComboBox)
+        _ui(
+            self.grouping,
+            "addItems",
+            [
+                tr_text("Ein Hörspiel mit Kapiteln"),
+                tr_text("Mehrere einzelne Hörspiele"),
+            ],
+        )
+        form.addRow(_new(QLabel, tr_text("Zusammenstellung")), self.grouping)
+        self.book_title = QLineEdit()
+        self.book_series = QLineEdit()
+        self.book_episode = QLineEdit()
+        self.book_cover = QLineEdit()
+        form.addRow(_new(QLabel, tr_text("Gemeinsamer Titel")), self.book_title)
+        form.addRow(
+            _new(QLabel, tr_text("Serie / Folge")),
+            row(self.book_series, self.book_episode),
+        )
+        form.addRow(
+            _new(QLabel, tr_text("Cover (optional)")),
+            row(
+                self.book_cover,
+                button(tr_text("Bilddatei wählen …"), self.choose_cover),
+            ),
+        )
+        self.mode.currentIndexChanged.connect(self.update_group_controls)
+        self.grouping.currentIndexChanged.connect(self.update_group_controls)
+        self.update_group_controls()
         self.destination = _new(QLineEdit, settings.web_destination)
         form.addRow(
             _new(QLabel, tr_text("Zielordner")), path_control(self.destination, self)
@@ -107,7 +135,10 @@ class WebPage(QWidget):
                 tr_text("Auftragsstatus"),
             ],
         )
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(28)
@@ -122,9 +153,23 @@ class WebPage(QWidget):
             row(
                 button(tr_text("Alle auswählen"), lambda: self.check_all(True)),
                 button(tr_text("Alle abwählen"), lambda: self.check_all(False)),
+                button(tr_text("Kapitel nach oben"), lambda: self.move_chapter(-1)),
+                button(tr_text("Kapitel nach unten"), lambda: self.move_chapter(1)),
+                button(
+                    tr_text("Kapitel ein- / ausklappen"),
+                    lambda: self.table.setVisible(not self.table.isVisible()),
+                ),
+            )
+        )
+        layout.addWidget(
+            row(
                 button(tr_text("Auswahl herunterladen"), self.enqueue, True),
                 button(tr_text("Ausgewählte abbrechen"), self.cancel_selected),
                 button(tr_text("Fehler der Auswahl wiederholen"), self.retry_selected),
+            )
+        )
+        layout.addWidget(
+            row(
                 button(
                     tr_text("Fertiges Audio an Audioansicht übergeben"), self.handoff
                 ),
@@ -132,6 +177,7 @@ class WebPage(QWidget):
                     tr_text("Fertiges Audio in Sammlung übernehmen"),
                     lambda: self.handoff(True),
                 ),
+                button(tr_text("Hörbuch als M4B erstellen"), self.export_m4b),
             )
         )
         self.status = _new(QLabel)
@@ -179,6 +225,104 @@ class WebPage(QWidget):
             lambda: self.refresh_status() if self.isVisible() else None
         )
         self.timer.start()
+
+    def is_audiobook(self):
+        return self.mode.currentIndex() == 0 and self.grouping.currentIndex() == 0
+
+    def update_group_controls(self):
+        self.grouping.setEnabled(self.mode.currentIndex() == 0)
+        for control in (
+            self.book_title,
+            self.book_series,
+            self.book_episode,
+            self.book_cover,
+        ):
+            control.setEnabled(self.is_audiobook())
+
+    def audiobook_metadata(self):
+        title = self.book_title.text().strip()
+        episode = self.book_episode.text().strip()
+        if not title or (episode and (not episode.isdigit() or int(episode) > 99999)):
+            raise ValueError(
+                tr_text("Titel und gültige Folge angeben (Folge darf leer sein)")
+            )
+        return {
+            "title": title,
+            "series": self.book_series.text().strip(),
+            "episode": int(episode) if episode else None,
+        }
+
+    def choose_cover(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, str(tr_text("Cover wählen")), "", "Images (*.jpg *.jpeg *.png *.webp)"
+        )
+        if path:
+            self.book_cover.setText(path)
+
+    def move_chapter(self, direction):
+        if not self.snapshot:
+            return
+        source = self.table.currentRow()
+        target = source + direction
+        if source < 0 or not 0 <= target < self.table.rowCount():
+            return
+        entries = self.snapshot["entries"]
+        entries[source], entries[target] = entries[target], entries[source]
+        for column in range(self.table.columnCount()):
+            first = self.table.takeItem(source, column)
+            second = self.table.takeItem(target, column)
+            self.table.setItem(source, column, second)
+            self.table.setItem(target, column, first)
+        self.table.setCurrentCell(target, 1)
+
+    def export_m4b(self):
+        """Export a complete explicit selection through the existing queue."""
+        if not self.snapshot or self.mode.currentIndex() != 0:
+            return
+        selected = self.selected_entries()
+        jobs = {
+            json.loads(j["payload"])["web"]["entry"]["index"]: j
+            for j in self.batch_jobs()
+        }
+        if not selected or any(
+            e["index"] not in jobs or jobs[e["index"]]["status"] != "Lokal gespeichert"
+            for e in selected
+        ):
+            _ui(
+                QMessageBox,
+                "information",
+                self,
+                tr_text("Audio übergeben"),
+                tr_text("Zuerst alle ausgewählten Kapitel vollständig herunterladen."),
+            )
+            return
+        title = self.book_title.text().strip() or self.snapshot["title"]
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            str(tr_text("Hörbuch als M4B erstellen")),
+            str(Path(self.destination.text()) / "Hoerbuch.m4b"),
+            "M4B (*.m4b)",
+        )
+        if not path:
+            return
+        from dataclasses import asdict
+
+        options = [
+            {**json.loads(jobs[e["index"]]["payload"])["web"], "entry": e}
+            for e in selected
+        ]
+        self.store.add_job(
+            "Web-Hörbuch erstellen",
+            {
+                "book": Book(
+                    "web-m4b-" + self.snapshot["id"], str(Path(path).parent), title
+                ).to_dict(),
+                "settings": asdict(self.settings),
+                "chapters": options,
+                "m4b": str(Path(path).with_suffix(".m4b")),
+            },
+        )
+        self.jobs_added()
 
     def cancel_background(self):
         self.cancelled.set()
@@ -286,6 +430,10 @@ class WebPage(QWidget):
         def loaded(snapshot):
             self.snapshot = snapshot
             self.job_ids = {}
+            self.book_title.setText(snapshot["title"])
+            self.book_series.clear()
+            self.book_episode.clear()
+            self.book_cover.clear()
             self.render_entries()
             _ui(
                 self.status,
@@ -303,6 +451,8 @@ class WebPage(QWidget):
         )
 
     def render_entries(self):
+        if not self.book_title.text().strip():
+            self.book_title.setText(self.snapshot["title"])
         self.table.setRowCount(len(self.snapshot["entries"]))
         for row_index, entry in enumerate(self.snapshot["entries"]):
             duration = entry.get("duration")
@@ -318,8 +468,13 @@ class WebPage(QWidget):
             ]
             for column, value in enumerate(cells):
                 cell = _new(QTableWidgetItem, value)
+                cell.setFlags(cell.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 if column == 1:
-                    cell.setFlags(cell.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    cell.setFlags(
+                        cell.flags()
+                        | Qt.ItemFlag.ItemIsUserCheckable
+                        | Qt.ItemFlag.ItemIsEditable
+                    )
                     cell.setCheckState(
                         Qt.CheckState.Unchecked
                         if entry.get("error")
@@ -334,7 +489,10 @@ class WebPage(QWidget):
         if not self.snapshot:
             return []
         return [
-            entry
+            {
+                **entry,
+                "title": self.table.item(row_index, 1).text().strip() or entry["title"],
+            }
             for row_index, entry in enumerate(self.snapshot["entries"])
             if not entry.get("error")
             and self.table.item(row_index, 1).checkState() == Qt.CheckState.Checked
@@ -374,7 +532,21 @@ class WebPage(QWidget):
                 "video" if self.mode.currentIndex() else "audio",
                 tools,
                 self.settings,
+                audiobook=self.audiobook_metadata() if self.is_audiobook() else None,
             )
+            if self.is_audiobook() and self.book_cover.text().strip():
+                from PIL import Image, ImageOps
+
+                target = (
+                    web_downloads.output_path(payloads[0]["web"]).parent / "cover.jpg"
+                )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with Image.open(self.book_cover.text().strip()) as source:
+                    image = ImageOps.exif_transpose(source).convert("RGB")
+                    image.thumbnail((1200, 1200))
+                    # Only a user-selected image is used; no guessed website cover.
+                    with target.open("xb") as stream:
+                        image.save(stream, format="JPEG")
             for payload in payloads:
                 self.store.add_job(web_downloads.JOB_KIND, payload)
             self.reload_batches(self.snapshot["id"])
@@ -411,11 +583,20 @@ class WebPage(QWidget):
             "title": options["playlist"],
             "entries": sorted(
                 [json.loads(job["payload"])["web"]["entry"] for job in jobs],
-                key=lambda e: e["index"],
+                key=lambda e: next(
+                    json.loads(j["payload"])["web"].get("position", e["index"])
+                    for j in jobs
+                    if json.loads(j["payload"])["web"]["entry"]["index"] == e["index"]
+                ),
             ),
         }
         self.mode.setCurrentIndex(0 if options["mode"] == "audio" else 1)
         _ui(self.destination, "setText", options["destination"])
+        group = options.get("audiobook") or {}
+        self.grouping.setCurrentIndex(0 if group else 1)
+        self.book_title.setText(group.get("title", options["playlist"]))
+        self.book_series.setText(group.get("series", ""))
+        self.book_episode.setText(str(group.get("episode") or ""))
         self.render_entries()
 
     def batch_jobs(self, batch=None):
@@ -469,7 +650,8 @@ class WebPage(QWidget):
         self.worker.start()
 
     def handoff(self, to_collection=False):
-        selected = {entry["index"] for entry in self.selected_entries()}
+        entries = self.selected_entries()
+        selected = {entry["index"] for entry in entries}
         options = [
             json.loads(job["payload"])["web"]
             for job in self.batch_jobs()
@@ -486,13 +668,71 @@ class WebPage(QWidget):
                 tr_text("Bitte fertige Audio-Downloads auswählen."),
             )
             return
-        title = self.snapshot["title"]
+        options_by_index = {option["entry"]["index"]: option for option in options}
+        if len(options) != len(entries):
+            _ui(
+                QMessageBox,
+                "information",
+                self,
+                tr_text("Audio übergeben"),
+                tr_text("Zuerst alle ausgewählten Kapitel vollständig herunterladen."),
+            )
+            return
+        changed_titles = any(
+            options_by_index[e["index"]]["entry"]["title"] != e["title"]
+            for e in entries
+        )
+        options = [{**options_by_index[e["index"]], "entry": e} for e in entries]
+        try:
+            group = self.audiobook_metadata() if self.is_audiobook() else None
+        except ValueError as exc:
+            _ui(QMessageBox, "warning", self, tr_text("Audio übergeben"), str(exc))
+            return
+        if group:
+            group["count"] = len(options)
+        title = group["title"] if group else self.snapshot["title"]
+        # A separate stable assembly ID makes changing a subset/order non-destructive.
+        import hashlib
+
+        assembly = hashlib.sha256(
+            json.dumps(
+                [
+                    self.snapshot["id"],
+                    group,
+                    [(e["index"], e["title"]) for e in entries],
+                ],
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()[:32]
+
+        reassemble = group and (
+            changed_titles
+            or any(
+                o.get("audiobook") != group or o.get("position") != p
+                for p, o in enumerate(options, 1)
+            )
+        )
+        selected_cover = self.book_cover.text().strip()
 
         def read(_):
             tracks = []
-            for option in sorted(options, key=lambda value: value["entry"]["index"]):
+            chapters = []
+            for position, option in enumerate(options, 1):
                 saved = (
-                    web_downloads.organize_download(option)
+                    web_downloads.organize_download(
+                        option,
+                        (
+                            {
+                                **option,
+                                "layout": "audiobook",
+                                "audiobook": group,
+                                "position": position,
+                                "batch": assembly,
+                            }
+                            if reassemble
+                            else None
+                        ),
+                    )
                     if to_collection
                     else web_downloads.saved_result(option)
                 )
@@ -501,6 +741,9 @@ class WebPage(QWidget):
                         tr_text("Download fehlt; Auftrag erneut ausführen")
                     )
                 info = media.probe(saved["path"], self.settings.ffprobe)
+                if to_collection and group:
+                    chapters.append((saved["path"], saved, info))
+                    continue
                 if to_collection:
                     from .library import web_book
 
@@ -526,6 +769,24 @@ class WebPage(QWidget):
                         info["duration"],
                     )
                 )
+            if chapters:
+                from .library import web_audiobook
+
+                target_cover = Path(chapters[0][0]).parent / "cover.jpg"
+                source_cover = (
+                    Path(selected_cover)
+                    if selected_cover
+                    else web_downloads.output_path(options[0]).parent / "cover.jpg"
+                )
+                if source_cover.is_file() and not target_cover.exists():
+                    from PIL import Image, ImageOps
+
+                    with Image.open(source_cover) as image:
+                        image = ImageOps.exif_transpose(image).convert("RGB")
+                        image.thumbnail((1200, 1200))
+                        with target_cover.open("xb") as stream:
+                            image.save(stream, format="JPEG")
+                return [web_audiobook(chapters)]
             return tracks
 
         def ready(tracks):

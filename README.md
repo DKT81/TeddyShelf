@@ -10,6 +10,10 @@ Eigenständige Windows-Anwendung für Hörspielsammlungen, Metadaten, Cover, Aud
 
 ## Einblicke in die Anwendung
 
+**Neu ab 0.9.0:** Playlists als ein Hörspiel mit benannten Kapiteln zusammenstellen, Kapitel auswählen und umsortieren, gemeinsam in die Sammlung übernehmen oder als M4B exportieren. [Anleitung](docs/WEB-AUDIOBOOKS.md).
+
+![Hörspiel aus einer erfundenen Kapitel-Playlist zusammenstellen](docs/images/web-audiobook.png)
+
 **Web-Downloads ab 0.7.0:** Einzelvideos und Playlists mit lokalem yt-dlp als Audio oder Video herunterladen, Einträge auswählen und fertige Audiodateien geordnet an die Audio-/TAF-Verarbeitung übergeben. Status, Pause, Abbruch und gezielte Wiederholung nutzen die vorhandene Warteschlange. Stable-/Nightly-Updates mit Prüfung und Rückkehr zur vorherigen Version sind unabhängig von TeddyShelf. [Einrichtung und Bedienung](docs/WEB-DOWNLOADS.md).
 
 ![Web-Download mit erfundener Playlist und simulierten Statuswerten](docs/images/web-download.png)
